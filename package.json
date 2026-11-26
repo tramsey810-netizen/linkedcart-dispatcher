@@ -1,0 +1,13 @@
+{
+  "name": "linkedcart-dispatcher",
+  "version": "1.0.0",
+  "description": "LinkedCart order dispatch engine — assigns pending orders to nearest online driver",
+  "main": "dispatcher.js",
+  "scripts": {
+    "start": "node dispatcher.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
