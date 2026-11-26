@@ -72,21 +72,32 @@ async function sbPatch(path, body) {
 // ─── Data fetchers ────────────────────────────────────────────────────────────
 
 async function fetchUnassignedOrders() {
-  // Joins stores for coordinates; filters orders with no driver yet
+  // Joins stores for coordinates (stores table uses lat/lng columns);
+  // filters orders with no driver yet
   return sbGet(
     '/orders?select=id,status,store_id,total,customer_id,' +
-    'stores(id,name,latitude,longitude)' +
+    'stores(id,name,lat,lng)' +
     '&driver_id=is.null&status=in.(pending,accepted)&order=created_at.asc'
   );
 }
 
 async function fetchAvailableDrivers() {
-  // Online, approved, not currently assigned to an order
+  // Drivers are stored in profiles with role='driver'.
+  // GPS coordinates come from driver_locations (most recent ping).
+  // We also need: is_online, driver_status, current_order_id from profiles.
   const drivers = await sbGet(
-    '/drivers?select=id,latitude,longitude,is_online,current_order_id,driver_status,full_name,email' +
-    '&is_online=eq.true&driver_status=eq.approved'
+    '/profiles?select=id,full_name,email,is_online,driver_status,current_order_id,' +
+    'driver_locations(lat,lng,updated_at)' +
+    '&role=eq.driver&is_online=eq.true&driver_status=eq.approved&current_order_id=is.null' +
+    '&driver_locations.order=updated_at.desc&driver_locations.limit=1'
   );
-  return drivers.filter(d => !d.current_order_id);
+  // Flatten the most recent driver_location into top-level lat/lng
+  return drivers
+    .filter(d => !d.current_order_id)
+    .map(d => {
+      const loc = Array.isArray(d.driver_locations) ? d.driver_locations[0] : d.driver_locations;
+      return { ...d, lat: loc?.lat ?? null, lng: loc?.lng ?? null };
+    });
 }
 
 // ─── Assignment ───────────────────────────────────────────────────────────────
@@ -98,7 +109,8 @@ async function assign(orderId, driverId) {
     status:    'accepted',
   });
   // Lock the driver so the next cycle won't double-assign
-  await sbPatch(`/drivers?id=eq.${driverId}`, {
+  // Drivers live in the profiles table (role='driver')
+  await sbPatch(`/profiles?id=eq.${driverId}`, {
     current_order_id: orderId,
   }).catch(err => console.warn('[dispatch] driver lock warning:', err.message));
 }
@@ -195,15 +207,15 @@ async function dispatchCycle() {
 
   for (const order of orders) {
     const store = order.stores;
-    if (!store?.latitude || !store?.longitude) {
+    if (!store?.lat || !store?.lng) {
       console.warn(`[dispatch] Order ${order.id} skipped — store "${store?.name}" has no coordinates.`);
       continue;
     }
 
     let nearest = null, nearestDist = Infinity;
     for (const d of drivers) {
-      if (usedDriverIds.has(d.id) || d.latitude == null || d.longitude == null) continue;
-      const dist = km(+store.latitude, +store.longitude, +d.latitude, +d.longitude);
+      if (usedDriverIds.has(d.id) || d.lat == null || d.lng == null) continue;
+      const dist = km(+store.lat, +store.lng, +d.lat, +d.lng);
       if (dist < nearestDist) { nearestDist = dist; nearest = d; }
     }
 
